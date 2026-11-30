@@ -1,4 +1,5 @@
 import os
+import io
 import html
 import random
 import sqlite3
@@ -17,6 +18,7 @@ from telegram import (
     InlineKeyboardMarkup,
     InlineKeyboardButton,
     LabeledPrice,
+    WebAppInfo,
 )
 from telegram.ext import (
     Application,
@@ -30,10 +32,16 @@ from telegram.ext import (
 from google import genai
 from google.genai import types
 
+try:
+    from gtts import gTTS
+except Exception:
+    gTTS = None
+
 load_dotenv()
 
 TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
 GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
+MINI_APP_URL = (os.getenv("MINI_APP_URL") or "").strip()
 ADMIN_ID_RAW = (os.getenv("ADMIN_ID") or "").strip()
 ADMIN_ID = int(ADMIN_ID_RAW) if ADMIN_ID_RAW.isdigit() else 0
 STARS_PRICE = int((os.getenv("VIP_STARS_PRICE") or "50").strip() or "50")
@@ -44,7 +52,7 @@ GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 DB_DIR = os.path.join(os.getcwd(), "data")
 os.makedirs(DB_DIR, exist_ok=True)
-DB_PATH = os.path.join(DB_DIR, "kids_salah_v4.db")
+DB_PATH = os.path.join(DB_DIR, "kids_salah_v5.db")
 
 OBLIGATORY_PRAYERS = ["الصبح", "الظهر", "العصر", "المغرب", "العشاء"]
 
@@ -66,6 +74,31 @@ RANKS = [
     (60, "👑 فارس المحراب"),
 ]
 
+VOICE_PROMPTS_4_6 = [
+    ("💧 🩷 🚿", "أهلاً يا بطل! نبدأ الوضوء بالنية في القلب ثم غسل الوجه."),
+    ("🕌 💚 📖", "في الصلاة نقرأ سورة الحمد ثم سورة الإخلاص فقط."),
+    ("✨ 🧡 🙏", "أصلي صلاة الصبح قربة إلى الله تعالى. أحسنت يا بطل!"),
+]
+
+SPOT_ERROR_GAMES = [
+    {
+        "scene": "🩵 مشهد في الصلاة: قرأت سورة الحمد، ثم أردت قراءة سورة إضافية من خارج الحمد والإخلاص. أين الخطأ؟",
+        "options": [
+            ("🚫 قراءة سورة خارج الحمد والإخلاص", True, "⚡ سريع وذكي! نلتزم بسورتي الحمد والإخلاص فقط."),
+            ("✅ الوقوف بخشوع", False, "🧡 هذا ليس خطأً."),
+            ("✨ ذكر التسليم في النهاية", False, "🧡 التسليم في نهاية الصلاة بالصيغة المعتمدة."),
+        ],
+    },
+    {
+        "scene": "🩷 مشهد في الوضوء: غسلت قدميك بالماء والصابون ونسيت المسح من أطراف الأصابع. أين الخطأ؟",
+        "options": [
+            ("🚫 غسل القدمين بدل مسحهما من الأصابع", True, "⚡ رائع! في الوضوء نمسح القدمين من أطراف الأصابع."),
+            ("💧 استخدام ماء نقي", False, "🧡 استخدام الماء النقي صحيح."),
+            ("🌟 نية القربة إلى الله", False, "🧡 النية في القلب أساس صحيح."),
+        ],
+    },
+]
+
 STORY_SCENES = [
     {
         "title": "💧 قصة قطرة الماء الذكية",
@@ -80,9 +113,9 @@ STORY_SCENES = [
         "title": "🕌 مغامرة نية الصلاة والركعة الثانية",
         "story": "🩵 وقفت في صلاة الظهر ونويت في قلبك: «أصلي صلاة الظهر قربة إلى الله تعالى»، وفي الركعة الثانية قرأت سورة الحمد. ما السورة التالية؟",
         "options": [
-            ("💚 قراءة سورة الإخلاص ثم القنوت/الركوع", True, "🎉 أحسنت! الحمد ثم الإخلاص فقط، ثم نكمل الركعة."),
+            ("💚 قراءة سورة الإخلاص ثم الركوع", True, "🎉 أحسنت! الحمد ثم الإخلاص فقط، ثم نكمل الركعة."),
             ("💛 قراءة سورتين طويلتين من خارج خطتنا", False, "💛 في بوتنا نعتمد سورتي الحمد والإخلاص فقط."),
-            ("💜 السجود مباشرة دون ركوع", False, "🧡 بعد القراءة والقنوت ننحني للركوع أولاً."),
+            ("💜 السجود مباشرة دون ركوع", False, "🧡 بعد القراءة ننحني للركوع أولاً."),
         ],
     },
     {
@@ -104,15 +137,6 @@ STORY_SCENES = [
                 False,
                 "🧡 الله أكبر في البداية، أما التسليم ففي النهاية.",
             ),
-        ],
-    },
-    {
-        "title": "🩵 تحدي مسح القدمين",
-        "story": "💚 وصلت إلى مسح القدمين في الوضوء والماء على يديك مبلل. كيف تمسح القدم اليمنى؟",
-        "options": [
-            ("💛 من أطراف الأصابع إلى الكعب/المفصل باليد اليمنى", True, "⭐ بطل حقيقي! المسح من الأصابع إلى المفصل."),
-            ("🧡 غسل القدم تحت الحنفية بالصابون", False, "🩵 في الوضوء نمسح ظاهر القدمين ولا نغسلهما."),
-            ("💜 المسح من المفصل نحو الأصابع", False, "💛 نمسح من أطراف الأصابع نحو الكعب/المفصل."),
         ],
     },
 ]
@@ -139,15 +163,15 @@ ORDER_CHALLENGES = [
 EXAMS_BY_LEVEL = {
     "age_4_6": [
         {
-            "q": "🩷 بعد غسل الوجه في الوضوء، نغسل أولاً؟",
-            "a": "💚 اليد اليمنى",
-            "b": "💛 القدمين",
-            "c": "💜 الرأس",
-            "d": "🧡 لا شيء",
+            "q": "🩷 💧 بعد الوجه نغسل أولاً؟",
+            "a": "💚 ✋ اليد اليمنى",
+            "b": "💛 🦶 القدمين",
+            "c": "💜 🧠 الرأس",
+            "d": "🧡 ❌ لا شيء",
             "correct": "a",
         },
         {
-            "q": "🩵 أي سورتين نقرأهما في الصلاة؟",
+            "q": "🩵 📖 أي سورتين نقرأهما في الصلاة؟",
             "a": "💛 الحمد والإخلاص",
             "b": "💚 الفيل فقط",
             "c": "💜 قريش فقط",
@@ -155,7 +179,7 @@ EXAMS_BY_LEVEL = {
             "correct": "a",
         },
         {
-            "q": "💜 ما نية صلاة الصبح بالصيغة المعتمدة؟",
+            "q": "💜 🌅 ما نية صلاة الصبح؟",
             "a": f"🧡 {prayer_niyyah('الصبح')}",
             "b": "💚 شكراً لله",
             "c": "💛 صباح الخير",
@@ -419,26 +443,65 @@ def redeem_parent_code(uid: int, code: str) -> tuple[bool, str]:
     return True, f"👑 تم تفعيل باقة بطل الأسرة حتى <b>{exp}</b>!"
 
 
+async def send_kid_voice(message, spoken_text: str):
+    if not gTTS:
+        return
+
+    def _build_mp3():
+        tts = gTTS(text=spoken_text, lang="ar")
+        buf = io.BytesIO()
+        tts.write_to_fp(buf)
+        buf.seek(0)
+        return buf
+
+    try:
+        audio_buf = await asyncio.to_thread(_build_mp3)
+        await message.reply_voice(voice=audio_buf)
+    except Exception:
+        pass
+
+
 def main_menu():
-    return ReplyKeyboardMarkup(
-        [
-            [KeyboardButton("🎮 قصة ومغامرة"), KeyboardButton("🧩 تحدي الترتيب")],
-            [KeyboardButton("🕌 نية الصلوات الواجبة"), KeyboardButton("🏆 الامتحان المشوق")],
-            [KeyboardButton("🎨 تغيير المستوى"), KeyboardButton("⭐ نجومي ورتبتي")],
-            [KeyboardButton("👑 باقة بطل الأسرة"), KeyboardButton("💬 اسأل المعلم")],
-        ],
-        resize_keyboard=True,
-    )
+    rows = [
+        [KeyboardButton("🎮 قصة ومغامرة"), KeyboardButton("⚡ صائد الخطأ")],
+        [KeyboardButton("🧩 تحدي الترتيب"), KeyboardButton("🏆 الامتحان المشوق")],
+        [KeyboardButton("🕌 نية الصلوات الواجبة"), KeyboardButton("🔊 صوت البراعم")],
+        [KeyboardButton("🎨 تغيير المستوى"), KeyboardButton("⭐ نجومي ورتبتي")],
+        [KeyboardButton("👑 باقة بطل الأسرة"), KeyboardButton("💬 اسأل المعلم")],
+    ]
+    if MINI_APP_URL:
+        rows.insert(
+            0,
+            [
+                KeyboardButton(
+                    "🚀 عالم الألعاب التفاعلي",
+                    web_app=WebAppInfo(url=MINI_APP_URL),
+                )
+            ],
+        )
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
 async def show_prayers_niyyah(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    lines = "\n".join(f"• <b>{p_name}</b>: «{html.escape(prayer_niyyah(p_name))}»" for p_name in OBLIGATORY_PRAYERS)
+    lines = "\n".join(
+        f"• <b>{p_name}</b>: «{html.escape(prayer_niyyah(p_name))}»"
+        for p_name in OBLIGATORY_PRAYERS
+    )
     msg = (
         "🕌✨ <b>نية الصلوات الواجبة</b> ✨🕌\n\n"
         "القاعدة: «أصلي صلاة [اسم الصلاة] قربة إلى الله تعالى»\n\n"
         f"{lines}"
     )
     await update.effective_message.reply_text(msg, parse_mode="HTML")
+
+
+async def send_toddler_voice_card(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    icons, phrase = random.choice(VOICE_PROMPTS_4_6)
+    await update.effective_message.reply_text(
+        f"<b>{html.escape(icons)}</b>\n\n<b>{html.escape(phrase)}</b>",
+        parse_mode="HTML",
+    )
+    await send_kid_voice(update.effective_message, phrase)
 
 
 async def vip_paywall_msg(message, p: dict):
@@ -473,6 +536,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lvl_name = LEVELS.get(p["level"], LEVELS["age_7_10"])
     rank = rank_for_stars(p["stars"])
     vip_badge = "👑 بطل الأسرة (مفعّل)" if is_vip(p) else "🌱 مجاني"
+
+    if p["level"] == "age_4_6":
+        msg = (
+            "🌈🩷 <b>مرحباً يا بطل!</b> 🩷🌈\n\n"
+            f"<b>{html.escape(rank)}</b>  |  <b>⭐ {p['stars']}</b>  |  <b>💎 {p['gems']}</b>\n\n"
+            "اضغط <b>🔊 صوت البراعم</b> أو <b>🏆 الامتحان المشوق</b>! 💚"
+        )
+        await update.effective_message.reply_text(msg, parse_mode="HTML", reply_markup=main_menu())
+        await send_kid_voice(update.effective_message, "مرحباً يا بطل! اختر لعبتك الآن.")
+        return
+
     msg = (
         "🌈✨ <b>أهلاً بك في عالم طه نور التفاعلي!</b> ✨🌈\n\n"
         f"🏅 رتبتك: <b>{html.escape(rank)}</b>\n"
@@ -517,6 +591,39 @@ async def level_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(f"✅ تم ضبط المستوى على: <b>{LEVELS[lvl]}</b>", parse_mode="HTML")
 
 
+async def start_spot_error(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    allowed, p = can_play_game(uid)
+    if not allowed:
+        await vip_paywall_msg(update.effective_message, p)
+        return
+    g_idx = random.randrange(len(SPOT_ERROR_GAMES))
+    gm = SPOT_ERROR_GAMES[g_idx]
+    rows = [
+        [InlineKeyboardButton(lbl, callback_data=f"sp_{g_idx}_{i}")]
+        for i, (lbl, _, _) in enumerate(gm["options"])
+    ]
+    await update.effective_message.reply_text(
+        f"⚡ <b>تحدي صائد الخطأ</b>\n\n{html.escape(gm['scene'])}",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(rows),
+    )
+
+
+async def spot_error_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    _, g_s, o_s = q.data.split("_")
+    gm = SPOT_ERROR_GAMES[int(g_s)]
+    _, ok, note = gm["options"][int(o_s)]
+    if ok:
+        consume_play_and_reward(q.from_user.id, stars_pts=4, gems_pts=2)
+        await q.edit_message_text(f"✅ <b>{html.escape(note)}</b> (+4 ⭐ +2 💎)", parse_mode="HTML")
+    else:
+        consume_play_and_reward(q.from_user.id, stars_pts=1, gems_pts=0)
+        await q.edit_message_text(f"💛 <b>{html.escape(note)}</b> (+1 ⭐)", parse_mode="HTML")
+
+
 async def start_story(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     allowed, p = can_play_game(uid)
@@ -525,9 +632,10 @@ async def start_story(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     s_idx = random.randrange(len(STORY_SCENES))
     sc = STORY_SCENES[s_idx]
-    rows = []
-    for idx_opt, (label, _, _) in enumerate(sc["options"]):
-        rows.append([InlineKeyboardButton(label, callback_data=f"st_{s_idx}_{idx_opt}")])
+    rows = [
+        [InlineKeyboardButton(label, callback_data=f"st_{s_idx}_{idx_opt}")]
+        for idx_opt, (label, _, _) in enumerate(sc["options"])
+    ]
     txt = f"<b>{html.escape(sc['title'])}</b>\n\n{html.escape(sc['story'])}"
     await update.effective_message.reply_text(txt, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
 
@@ -536,9 +644,8 @@ async def story_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     _, s_str, o_str = q.data.split("_")
-    s_idx, o_idx = int(s_str), int(o_str)
-    sc = STORY_SCENES[s_idx]
-    _, is_ok, note = sc["options"][o_idx]
+    sc = STORY_SCENES[int(s_str)]
+    _, is_ok, note = sc["options"][int(o_str)]
     if is_ok:
         consume_play_and_reward(q.from_user.id, stars_pts=3, gems_pts=1)
         await q.edit_message_text(f"✅ <b>{html.escape(note)}</b> (+3 ⭐ +1 💎)", parse_mode="HTML")
@@ -558,9 +665,10 @@ async def start_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
     shuffled = list(ch["items"])
     random.shuffle(shuffled)
     ACTIVE_ORDERS[uid] = {"c_idx": c_idx, "picked": []}
-    rows = []
-    for code_num, txt in shuffled:
-        rows.append([InlineKeyboardButton(txt, callback_data=f"od_{uid}_{code_num}")])
+    rows = [
+        [InlineKeyboardButton(txt, callback_data=f"od_{uid}_{code_num}")]
+        for code_num, txt in shuffled
+    ]
     body = f"<b>{html.escape(ch['title'])}</b>\n\nاضغط على البطاقات بالترتيب الصحيح من 1 إلى 3:"
     await update.effective_message.reply_text(body, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
 
@@ -626,6 +734,8 @@ async def send_exam_q(message, uid: int):
     )
     header = f"🏆 <b>امتحان {html.escape(LEVELS[sess['lvl']])} — سؤال {num} من {total}</b>"
     await message.reply_text(f"{header}\n\n{html.escape(q_item['q'])}", parse_mode="HTML", reply_markup=kb)
+    if sess["lvl"] == "age_4_6":
+        await send_kid_voice(message, q_item["q"])
 
 
 async def exam_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -693,7 +803,7 @@ async def show_vip_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     txt = (
         "👑 <b>باقة بطل الأسرة</b>\n\n"
         f"الحالة الحالية: <b>{html.escape(status)}</b>\n"
-        "• مغامرات وقصص غير محدودة\n"
+        "• مغامرات وقصص وصائد أخطاء غير محدودة\n"
         "• تحديات ترتيب وامتحانات بلا حدود\n"
         "• متابعة النجوم والجواهر والنتائج"
     )
@@ -758,7 +868,7 @@ async def ask_teacher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p = get_profile(uid)
     user_txt = (update.effective_message.text or "").strip()
     if not client:
-        await update.effective_message.reply_text("🩵 اختر «🎮 قصة ومغامرة» أو «🧩 تحدي الترتيب» أو «🏆 الامتحان المشوق».")
+        await update.effective_message.reply_text("🩵 اختر «🎮 قصة ومغامرة» أو «⚡ صائد الخطأ» أو «🏆 الامتحان المشوق».")
         return
 
     prompt = f"المستوى: {LEVELS.get(p['level'])}.\nسؤال الطفل: {user_txt}"
@@ -772,7 +882,10 @@ async def ask_teacher(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return client.models.generate_content(model=GEMINI_MODEL, contents=prompt, config=cfg).text
 
     ans = await asyncio.to_thread(run)
-    await update.effective_message.reply_text(html.escape(ans or "أحسنت السؤال! 💚"), parse_mode="HTML")
+    clean_ans = ans or "أحسنت السؤال! 💚"
+    await update.effective_message.reply_text(html.escape(clean_ans), parse_mode="HTML")
+    if p["level"] == "age_4_6":
+        await send_kid_voice(update.effective_message, clean_ans[:220])
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -787,12 +900,16 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if txt == "🎮 قصة ومغامرة":
         await start_story(update, context)
+    elif txt == "⚡ صائد الخطأ":
+        await start_spot_error(update, context)
     elif txt == "🧩 تحدي الترتيب":
         await start_order(update, context)
-    elif txt == "🕌 نية الصلوات الواجبة":
-        await show_prayers_niyyah(update, context)
     elif txt == "🏆 الامتحان المشوق":
         await start_exam(update, context)
+    elif txt == "🕌 نية الصلوات الواجبة":
+        await show_prayers_niyyah(update, context)
+    elif txt == "🔊 صوت البراعم":
+        await send_toddler_voice_card(update, context)
     elif txt == "🎨 تغيير المستوى":
         await level_menu(update, context)
     elif txt == "⭐ نجومي ورتبتي":
@@ -814,6 +931,7 @@ def main():
     app.add_handler(CommandHandler("gencode", gen_code_cmd))
     app.add_handler(CallbackQueryHandler(level_cb, pattern=r"^lvl_"))
     app.add_handler(CallbackQueryHandler(story_cb, pattern=r"^st_"))
+    app.add_handler(CallbackQueryHandler(spot_error_cb, pattern=r"^sp_"))
     app.add_handler(CallbackQueryHandler(order_cb, pattern=r"^od_"))
     app.add_handler(CallbackQueryHandler(exam_cb, pattern=r"^ex_"))
     app.add_handler(CallbackQueryHandler(vip_extra_cb, pattern=r"^(buy_stars|enter_code)$"))
