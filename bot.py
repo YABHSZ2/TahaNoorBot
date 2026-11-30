@@ -44,6 +44,8 @@ MINI_APP_URL = (os.getenv("MINI_APP_URL") or "").strip()
 IBAN_ACCOUNT = (os.getenv("IBAN_ACCOUNT") or "").strip()
 ADMIN_ID_RAW = (os.getenv("ADMIN_ID") or "").strip()
 ADMIN_ID = int(ADMIN_ID_RAW) if ADMIN_ID_RAW.isdigit() else 0
+VIP_PRICE = (os.getenv("VIP_PRICE_TEXT") or "1 دينار").strip() or "1 دينار"
+VIP_DAYS = 30
 FREE_DAILY_PLAYS = 3
 
 TZ = ZoneInfo("Asia/Tehran")
@@ -51,7 +53,7 @@ GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 DB_DIR = os.path.join(os.getcwd(), "data")
 os.makedirs(DB_DIR, exist_ok=True)
-DB_PATH = os.path.join(DB_DIR, "kids_salah_v6.db")
+DB_PATH = os.path.join(DB_DIR, "kids_salah_v7.db")
 
 OBLIGATORY_PRAYERS = ["الصبح", "الظهر", "العصر", "المغرب", "العشاء"]
 
@@ -281,6 +283,10 @@ client = (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
 
+def is_admin(uid: int) -> bool:
+    return bool(ADMIN_ID and uid == ADMIN_ID)
+
+
 def now_local():
     return datetime.now(TZ)
 
@@ -358,7 +364,9 @@ def get_profile(uid: int):
     return p
 
 
-def is_vip(p: dict) -> bool:
+def is_vip(uid: int, p: dict) -> bool:
+    if is_admin(uid):
+        return True
     raw = (p.get("vip_until") or "").strip()
     if not raw:
         return False
@@ -373,7 +381,7 @@ def is_vip(p: dict) -> bool:
 
 def can_play_game(uid: int) -> tuple[bool, dict]:
     p = get_profile(uid)
-    if is_vip(p):
+    if is_vip(uid, p):
         return True, p
     if p["daily_plays"] < FREE_DAILY_PLAYS:
         return True, p
@@ -382,7 +390,7 @@ def can_play_game(uid: int) -> tuple[bool, dict]:
 
 def consume_play_and_reward(uid: int, stars_pts: int = 2, gems_pts: int = 1):
     p = get_profile(uid)
-    new_plays = p["daily_plays"] + (0 if is_vip(p) else 1)
+    new_plays = p["daily_plays"] + (0 if is_vip(uid, p) else 1)
     with db() as c:
         c.execute(
             """UPDATE kids_profiles
@@ -400,15 +408,19 @@ def set_level(uid: int, lvl: str):
         )
 
 
-def grant_vip(uid: int, days: int = 30) -> str:
+def grant_vip(uid: int, days: int = VIP_DAYS) -> str:
     p = get_profile(uid)
     base = now_local()
-    if is_vip(p):
-        cur_dt = datetime.fromisoformat(p["vip_until"])
-        if cur_dt.tzinfo is None:
-            cur_dt = cur_dt.replace(tzinfo=TZ)
-        if cur_dt > base:
-            base = cur_dt
+    raw = (p.get("vip_until") or "").strip()
+    if raw:
+        try:
+            cur_dt = datetime.fromisoformat(raw)
+            if cur_dt.tzinfo is None:
+                cur_dt = cur_dt.replace(tzinfo=TZ)
+            if cur_dt > base:
+                base = cur_dt
+        except Exception:
+            pass
     new_dt = base + timedelta(days=days)
     iso = new_dt.isoformat()
     with db() as c:
@@ -419,7 +431,7 @@ def grant_vip(uid: int, days: int = 30) -> str:
     return new_dt.strftime("%Y-%m-%d")
 
 
-def create_parent_code(days: int = 30) -> str:
+def create_parent_code(days: int = VIP_DAYS) -> str:
     code = "NOOR-" + secrets.token_hex(3).upper()
     with db() as c:
         c.execute("INSERT INTO parent_codes(code, days) VALUES(?, ?)", (code, days))
@@ -438,7 +450,7 @@ def redeem_parent_code(uid: int, code: str) -> tuple[bool, str]:
             "UPDATE parent_codes SET used_by=?, used_at=? WHERE code=?",
             (uid, now_local().isoformat(), clean),
         )
-    exp = grant_vip(uid, int(row["days"] or 30))
+    exp = grant_vip(uid, int(row["days"] or VIP_DAYS))
     return True, f"👑 تم تفعيل باقة بطل الأسرة حتى <b>{exp}</b>!"
 
 
@@ -506,7 +518,7 @@ async def send_toddler_voice_card(update: Update, context: ContextTypes.DEFAULT_
 async def vip_paywall_msg(message, p: dict):
     rem = max(0, FREE_DAILY_PLAYS - p["daily_plays"])
     iban_line = (
-        f"🏦 الحساب الدولي (بنفت مباشر): <code>{html.escape(IBAN_ACCOUNT)}</code>\n\n"
+        f"🏦 الحساب الدولي (بنفت مباشر): <code>{html.escape(IBAN_ACCOUNT)}</code>\n"
         if IBAN_ACCOUNT
         else ""
     )
@@ -515,8 +527,9 @@ async def vip_paywall_msg(message, p: dict):
     )
     txt = (
         "🌟 <b>أنهيت محاولات اللعب المجانية لليوم!</b>\n\n"
-        f"🎮 المحاولات المجانية المتبقية اليوم: <b>{rem} من {FREE_DAILY_PLAYS}</b>\n\n"
-        f"{iban_line}"
+        f"🎮 المحاولات المجانية المتبقية اليوم: <b>{rem} من {FREE_DAILY_PLAYS}</b>\n"
+        f"💳 سعر الباقة: <b>{html.escape(VIP_PRICE)} / {VIP_DAYS} يوم</b>\n"
+        f"{iban_line}\n"
         "1️⃣ حوّل إلى الحساب الدولي المباشر.\n"
         "2️⃣ أرسل إشعار التحويل لتسلّم كود التفعيل.\n"
         "3️⃣ اضغط <b>إدخال كود تفعيل الأهل</b> لتفعيل الباقة."
@@ -529,7 +542,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p = get_profile(uid)
     lvl_name = LEVELS.get(p["level"], LEVELS["age_7_10"])
     rank = rank_for_stars(p["stars"])
-    vip_badge = "👑 بطل الأسرة (مفعّل)" if is_vip(p) else "🌱 مجاني"
+    vip_badge = "👑 بطل الأسرة (مفتوحة بالكامل)" if is_vip(uid, p) else "🌱 مجاني"
 
     if p["level"] == "age_4_6":
         msg = (
@@ -555,12 +568,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def gen_code_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if ADMIN_ID and update.effective_user.id != ADMIN_ID:
         return
-    days = 30
+    days = VIP_DAYS
     if context.args and context.args[0].isdigit():
         days = max(1, min(365, int(context.args[0])))
     code = create_parent_code(days)
     await update.effective_message.reply_text(
-        f"🔑 كود تفعيل جديد ({days} يوم): <code>{html.escape(code)}</code>",
+        f"🔑 كود تفعيل جديد ({days} يوم — {html.escape(VIP_PRICE)}): <code>{html.escape(code)}</code>",
         parse_mode="HTML",
     )
 
@@ -776,10 +789,17 @@ async def exam_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def show_vip_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    p = get_profile(update.effective_user.id)
-    status = "👑 باقة بطل الأسرة مفعّلة" if is_vip(p) else "🌱 أنت على الباقة المجانية"
+    uid = update.effective_user.id
+    p = get_profile(uid)
+    if is_admin(uid):
+        status = "👑 وضع المدير: كل الباقات والميزات مفتوحة للفحص"
+    elif is_vip(uid, p):
+        status = "👑 باقة بطل الأسرة مفعّلة"
+    else:
+        status = "🌱 أنت على الباقة المجانية"
+
     iban_line = (
-        f"🏦 رقم الحساب الدولي (بنفت مباشر): <code>{html.escape(IBAN_ACCOUNT)}</code>\n\n"
+        f"🏦 رقم الحساب الدولي (بنفت مباشر): <code>{html.escape(IBAN_ACCOUNT)}</code>\n"
         if IBAN_ACCOUNT
         else ""
     )
@@ -788,8 +808,9 @@ async def show_vip_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     txt = (
         "👑 <b>باقة بطل الأسرة</b>\n\n"
-        f"الحالة الحالية: <b>{html.escape(status)}</b>\n\n"
-        f"{iban_line}"
+        f"الحالة الحالية: <b>{html.escape(status)}</b>\n"
+        f"💳 سعر الاشتراك: <b>{html.escape(VIP_PRICE)} / {VIP_DAYS} يوم</b>\n"
+        f"{iban_line}\n"
         "• مغامرات وقصص وصائد أخطاء غير محدودة\n"
         "• تحديات ترتيب وامتحانات بلا حدود\n"
         "• التفعيل عبر كود الأهل بعد التحويل المباشر"
@@ -823,9 +844,10 @@ async def web_app_data_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def show_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    p = get_profile(update.effective_user.id)
+    uid = update.effective_user.id
+    p = get_profile(uid)
     rank = rank_for_stars(p["stars"])
-    rem = "غير محدود 👑" if is_vip(p) else f"{max(0, FREE_DAILY_PLAYS - p['daily_plays'])}/{FREE_DAILY_PLAYS}"
+    rem = "غير محدود 👑" if is_vip(uid, p) else f"{max(0, FREE_DAILY_PLAYS - p['daily_plays'])}/{FREE_DAILY_PLAYS}"
     txt = (
         "⭐ <b>لوحة الإنجازات</b> ⭐\n\n"
         f"🏅 الرتبة: <b>{html.escape(rank)}</b>\n"
