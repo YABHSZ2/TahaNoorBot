@@ -1,6 +1,7 @@
 import os
 import io
 import html
+import json
 import random
 import sqlite3
 import asyncio
@@ -17,7 +18,6 @@ from telegram import (
     KeyboardButton,
     InlineKeyboardMarkup,
     InlineKeyboardButton,
-    LabeledPrice,
     WebAppInfo,
 )
 from telegram.ext import (
@@ -25,7 +25,6 @@ from telegram.ext import (
     CommandHandler,
     MessageHandler,
     CallbackQueryHandler,
-    PreCheckoutQueryHandler,
     ContextTypes,
     filters,
 )
@@ -42,9 +41,9 @@ load_dotenv()
 TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
 GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
 MINI_APP_URL = (os.getenv("MINI_APP_URL") or "").strip()
+IBAN_ACCOUNT = (os.getenv("IBAN_ACCOUNT") or "").strip()
 ADMIN_ID_RAW = (os.getenv("ADMIN_ID") or "").strip()
 ADMIN_ID = int(ADMIN_ID_RAW) if ADMIN_ID_RAW.isdigit() else 0
-STARS_PRICE = int((os.getenv("VIP_STARS_PRICE") or "50").strip() or "50")
 FREE_DAILY_PLAYS = 3
 
 TZ = ZoneInfo("Asia/Tehran")
@@ -52,7 +51,7 @@ GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 DB_DIR = os.path.join(os.getcwd(), "data")
 os.makedirs(DB_DIR, exist_ok=True)
-DB_PATH = os.path.join(DB_DIR, "kids_salah_v5.db")
+DB_PATH = os.path.join(DB_DIR, "kids_salah_v6.db")
 
 OBLIGATORY_PRAYERS = ["الصبح", "الظهر", "العصر", "المغرب", "العشاء"]
 
@@ -506,26 +505,21 @@ async def send_toddler_voice_card(update: Update, context: ContextTypes.DEFAULT_
 
 async def vip_paywall_msg(message, p: dict):
     rem = max(0, FREE_DAILY_PLAYS - p["daily_plays"])
+    iban_line = (
+        f"🏦 الحساب الدولي (بنفت مباشر): <code>{html.escape(IBAN_ACCOUNT)}</code>\n\n"
+        if IBAN_ACCOUNT
+        else ""
+    )
     kb = InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(
-                    f"⭐ اشتراك فوري بـ {STARS_PRICE} نجمة تليجرام",
-                    callback_data="buy_stars",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    "🔑 إدخال كود تفعيل الأهل",
-                    callback_data="enter_code",
-                )
-            ],
-        ]
+        [[InlineKeyboardButton("🔑 إدخال كود تفعيل الأهل", callback_data="enter_code")]]
     )
     txt = (
         "🌟 <b>أنهيت محاولات اللعب المجانية لليوم!</b>\n\n"
         f"🎮 المحاولات المجانية المتبقية اليوم: <b>{rem} من {FREE_DAILY_PLAYS}</b>\n\n"
-        "افتح <b>باقة بطل الأسرة</b> للاستمتاع بالمغامرات والترتيب والامتحانات بلا حدود!"
+        f"{iban_line}"
+        "1️⃣ حوّل إلى الحساب الدولي المباشر.\n"
+        "2️⃣ أرسل إشعار التحويل لتسلّم كود التفعيل.\n"
+        "3️⃣ اضغط <b>إدخال كود تفعيل الأهل</b> لتفعيل الباقة."
     )
     await message.reply_text(txt, parse_mode="HTML", reply_markup=kb)
 
@@ -784,68 +778,48 @@ async def exam_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def show_vip_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p = get_profile(update.effective_user.id)
     status = "👑 باقة بطل الأسرة مفعّلة" if is_vip(p) else "🌱 أنت على الباقة المجانية"
+    iban_line = (
+        f"🏦 رقم الحساب الدولي (بنفت مباشر): <code>{html.escape(IBAN_ACCOUNT)}</code>\n\n"
+        if IBAN_ACCOUNT
+        else ""
+    )
     kb = InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(
-                    f"⭐ تفعيل بـ {STARS_PRICE} نجمة تليجرام (30 يوم)",
-                    callback_data="buy_stars",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    "🔑 تفعيل عبر كود الأهل",
-                    callback_data="enter_code",
-                )
-            ],
-        ]
+        [[InlineKeyboardButton("🔑 إدخال كود تفعيل الأهل", callback_data="enter_code")]]
     )
     txt = (
         "👑 <b>باقة بطل الأسرة</b>\n\n"
-        f"الحالة الحالية: <b>{html.escape(status)}</b>\n"
+        f"الحالة الحالية: <b>{html.escape(status)}</b>\n\n"
+        f"{iban_line}"
         "• مغامرات وقصص وصائد أخطاء غير محدودة\n"
         "• تحديات ترتيب وامتحانات بلا حدود\n"
-        "• متابعة النجوم والجواهر والنتائج"
+        "• التفعيل عبر كود الأهل بعد التحويل المباشر"
     )
     await update.effective_message.reply_text(txt, parse_mode="HTML", reply_markup=kb)
-
-
-async def send_stars_invoice(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
-    prices = [LabeledPrice(label="باقة بطل الأسرة (30 يوم)", amount=STARS_PRICE)]
-    await q.message.reply_invoice(
-        title="👑 باقة بطل الأسرة — 30 يوماً",
-        description="افتح جميع المغامرات والتحديات والامتحانات بلا حدود.",
-        payload="vip_30_days",
-        provider_token="",
-        currency="XTR",
-        prices=prices,
-    )
-
-
-async def precheckout_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.pre_checkout_query.answer(ok=True)
-
-
-async def successful_payment_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = update.effective_user.id
-    exp = grant_vip(uid, 30)
-    await update.effective_message.reply_text(
-        f"🎉🌟 <b>تم تفعيل باقة بطل الأسرة بنجاح حتى {exp}!</b>",
-        parse_mode="HTML",
-    )
 
 
 async def vip_extra_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     uid = q.from_user.id
-    if q.data == "buy_stars":
-        await send_stars_invoice(update, context)
-    elif q.data == "enter_code":
+    if q.data == "enter_code":
         WAITING_CODE.add(uid)
         await q.message.reply_text("🔑 أرسل الآن كود التفعيل الخاص بالأهل (مثلاً: NOOR-1A2B3C):")
+
+
+async def web_app_data_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    raw = (update.effective_message.web_app_data.data or "").strip()
+    try:
+        data = json.loads(raw)
+        earned_stars = max(0, min(50, int(data.get("stars", 0))))
+        earned_gems = max(0, min(20, int(data.get("gems", 0))))
+    except Exception:
+        earned_stars, earned_gems = 2, 1
+    uid = update.effective_user.id
+    consume_play_and_reward(uid, stars_pts=earned_stars, gems_pts=earned_gems)
+    await update.effective_message.reply_text(
+        f"🎉 تم حفظ إنجازك من عالم الألعاب: <b>+{earned_stars} ⭐</b> و <b>+{earned_gems} 💎</b>!",
+        parse_mode="HTML",
+    )
 
 
 async def show_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -894,7 +868,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if uid in WAITING_CODE:
         WAITING_CODE.discard(uid)
-        ok, res_msg = redeem_parent_code(uid, txt)
+        _, res_msg = redeem_parent_code(uid, txt)
         await update.effective_message.reply_text(res_msg, parse_mode="HTML")
         return
 
@@ -934,9 +908,8 @@ def main():
     app.add_handler(CallbackQueryHandler(spot_error_cb, pattern=r"^sp_"))
     app.add_handler(CallbackQueryHandler(order_cb, pattern=r"^od_"))
     app.add_handler(CallbackQueryHandler(exam_cb, pattern=r"^ex_"))
-    app.add_handler(CallbackQueryHandler(vip_extra_cb, pattern=r"^(buy_stars|enter_code)$"))
-    app.add_handler(PreCheckoutQueryHandler(precheckout_cb))
-    app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment_cb))
+    app.add_handler(CallbackQueryHandler(vip_extra_cb, pattern=r"^enter_code$"))
+    app.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA, web_app_data_cb))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.run_polling()
 
