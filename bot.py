@@ -50,7 +50,7 @@ FREE_DAILY_PLAYS = 3
 
 TZ = ZoneInfo("Asia/Tehran")
 GEMINI_MODEL = "gemini-3.5-flash-lite"
-GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+GEMINI_TTS_MODEL = "gemini-3.5-flash-preview-tts"
 MALE_VOICE_NAME = (os.getenv("MALE_VOICE_NAME") or "Charon").strip() or "Charon"
 
 DB_DIR = os.path.join(os.getcwd(), "data")
