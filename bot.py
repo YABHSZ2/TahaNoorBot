@@ -50,10 +50,12 @@ FREE_DAILY_PLAYS = 3
 
 TZ = ZoneInfo("Asia/Tehran")
 GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+MALE_VOICE_NAME = (os.getenv("MALE_VOICE_NAME") or "Charon").strip() or "Charon"
 
 DB_DIR = os.path.join(os.getcwd(), "data")
 os.makedirs(DB_DIR, exist_ok=True)
-DB_PATH = os.path.join(DB_DIR, "kids_salah_v7.db")
+DB_PATH = os.path.join(DB_DIR, "kids_salah_v8.db")
 
 OBLIGATORY_PRAYERS = ["الصبح", "الظهر", "العصر", "المغرب", "العشاء"]
 
@@ -454,20 +456,74 @@ def redeem_parent_code(uid: int, code: str) -> tuple[bool, str]:
     return True, f"👑 تم تفعيل باقة بطل الأسرة حتى <b>{exp}</b>!"
 
 
-async def send_kid_voice(message, spoken_text: str):
+def _build_male_gemini_audio(spoken_text: str) -> tuple[io.BytesIO, str] | None:
+    if not client:
+        return None
+    prompt = f"اقرأ العبارة التالية بوضوح وهدوء بصوت رجل موجه للأطفال: {spoken_text}"
+    cfg = types.GenerateContentConfig(
+        response_modalities=["AUDIO"],
+        speech_config=types.SpeechConfig(
+            voice_config=types.VoiceConfig(
+                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                    voice_name=MALE_VOICE_NAME
+                )
+            )
+        ),
+    )
+    resp = client.models.generate_content(
+        model=GEMINI_TTS_MODEL,
+        contents=prompt,
+        config=cfg,
+    )
+    candidates = getattr(resp, "candidates", None) or []
+    for cand in candidates:
+        content = getattr(cand, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            inline = getattr(part, "inline_data", None)
+            if inline and getattr(inline, "data", None):
+                mime = (getattr(inline, "mime_type", None) or "audio/ogg").lower()
+                raw_bytes = inline.data
+                if isinstance(raw_bytes, str):
+                    import base64
+                    raw_bytes = base64.b64decode(raw_bytes)
+                buf = io.BytesIO(raw_bytes)
+                buf.seek(0)
+                filename = "male_voice.wav" if "wav" in mime else "male_voice.ogg"
+                return buf, filename
+    return None
+
+
+def _build_fallback_gtts_audio(spoken_text: str) -> tuple[io.BytesIO, str] | None:
     if not gTTS:
+        return None
+    tts = gTTS(text=spoken_text, lang="ar")
+    buf = io.BytesIO()
+    tts.write_to_fp(buf)
+    buf.seek(0)
+    return buf, "voice.mp3"
+
+
+async def send_kid_voice(message, spoken_text: str):
+    clean_text = (spoken_text or "").strip()
+    if not clean_text:
         return
 
-    def _build_mp3():
-        tts = gTTS(text=spoken_text, lang="ar")
-        buf = io.BytesIO()
-        tts.write_to_fp(buf)
-        buf.seek(0)
-        return buf
+    try:
+        res = await asyncio.to_thread(_build_male_gemini_audio, clean_text)
+        if res:
+            buf, fname = res
+            buf.name = fname
+            await message.reply_audio(audio=buf, title="معلم طه نور", performer="صوت رجل")
+            return
+    except Exception:
+        pass
 
     try:
-        audio_buf = await asyncio.to_thread(_build_mp3)
-        await message.reply_voice(voice=audio_buf)
+        fb = await asyncio.to_thread(_build_fallback_gtts_audio, clean_text)
+        if fb:
+            buf, fname = fb
+            buf.name = fname
+            await message.reply_voice(voice=buf)
     except Exception:
         pass
 
@@ -799,7 +855,7 @@ async def show_vip_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         status = "🌱 أنت على الباقة المجانية"
 
     iban_line = (
-        f"🏦 رقم الحساب الدولي (بنفت مباشر): <code>{html.escape(IBAN_ACCOUNT)}</code>\n"
+        f"🏦 الحساب الدولي (بنفت مباشر): <code>{html.escape(IBAN_ACCOUNT)}</code>\n"
         if IBAN_ACCOUNT
         else ""
     )
